@@ -46,6 +46,23 @@ class RunTrace:
     tool_calls: list[ToolCallRecord] = field(default_factory=list)
     answer: ExpenseAnswer | None = None
     finished: bool = False
+    # A retry or model switch, shown in the status label until the model makes progress.
+    notice: str | None = None
+
+    def status_label(self, stopped: bool = False) -> str:
+        """One-line status for the progress box, e.g. "Working… Plan: 1 of 4 steps done".
+
+        `stopped` marks a run that ended without an answer (an error or interruption).
+        """
+        if self.finished:
+            return f"Done ({_model_calls_text(self.model_calls)})"
+        if stopped:
+            return f"Stopped ({_model_calls_text(self.model_calls)})"
+        if self.notice:
+            return f"Working… {self.notice}"
+        if self.todos:
+            return f"Working… {_plan_line(self.todos)}"
+        return "Working… getting started"
 
     @property
     def documents_read(self) -> list[str]:
@@ -80,16 +97,19 @@ class RunTrace:
                 if self.model is None
                 else f"Restarting from scratch with `{event.model}`"
             )
+            self.notice = None if self.model is None else f"switched to `{event.model}`, starting again"
             self.model = event.model
             self.todos, self.tool_calls = [], []
             return [line]
         if event.kind == "retry":
+            self.notice = f"model busy, retrying in {event.wait_seconds}s"
             return [
                 f"`{event.model}` is busy ({event.status_code}); "
                 f"retrying in {event.wait_seconds}s"
             ]
         if event.kind == "fallback":
             line = f"`{event.model}` is unavailable ({event.status_code})"
+            self.notice = "model unavailable, switching models"
             return [f"{line}; switching to `{event.next_model}`" if event.next_model else line]
         if event.kind == "done":
             self.answer, self.finished = event.answer, True
@@ -99,6 +119,7 @@ class RunTrace:
     def _add_update(self, event: RunEvent) -> list[str]:
         # policy-researcher is the only subagent, so any subgraph update is its own.
         agent = POLICY_RESEARCHER_NAME if event.namespace else MAIN_AGENT
+        self.notice = None
         lines: list[str] = []
         for node, update in (event.update or {}).items():
             if node == "model":
@@ -174,6 +195,10 @@ def _plan_line(todos: list[dict]) -> str:
     if done == 0:
         return f"Planning: {len(todos)} steps"
     return f"Plan: {done} of {len(todos)} steps done"
+
+
+def _model_calls_text(count: int) -> str:
+    return f"{count} model call" + ("" if count == 1 else "s")
 
 
 def _file_action(call: ToolCallRecord) -> str:

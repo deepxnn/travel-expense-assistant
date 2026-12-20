@@ -71,6 +71,10 @@ AUTHENTICATED_KEY = "authenticated"
 # Document ID of the policy dialog to show; cleared when the dialog is closed.
 OPEN_POLICY_KEY = "open_policy"
 PROGRESS_POLL_SECONDS = 1
+# Whether the running question's progress details are shown. A keyed toggle, because
+# st.status has no key and a stateful st.expander puts its label in the widget ID, so a
+# label that changes every second would reset the open state on every poll.
+PROGRESS_DETAILS_KEY = "progress_details"
 POLICY_BODY_HEIGHT = 480
 # Containers whose key starts with this show their policy buttons as a tight text list.
 POLICY_LIST_KEY = "policy-list"
@@ -224,6 +228,7 @@ def daily_quota(limit: int) -> DailyQuota:
 
 def start_run(question: str) -> None:
     store = RunStore(question)
+    st.session_state.pop(PROGRESS_DETAILS_KEY, None)
     st.session_state[ACTIVE_KEY] = Turn(question, store)
     store.start(stream_with_fallback)
 
@@ -257,10 +262,13 @@ def render_active_turn() -> None:
         # A full rerun draws the answer in the history, re-enables the chat input and,
         # by no longer calling this fragment, stops the polling.
         st.rerun()
-    label = turn.progress[-1] if turn.progress else "Working on your question ..."
-    with st.status(label, expanded=True):
-        for line in turn.progress:
-            show_markdown(line)
+    with st.container(border=True):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            show_markdown(f"⏳ {turn.trace.status_label()}")
+            show_details = st.toggle("Show details", key=PROGRESS_DETAILS_KEY, width="content")
+        if show_details:
+            for line in turn.progress:
+                show_markdown(line)
 
 
 def request_run_again(number: int) -> None:
@@ -273,7 +281,13 @@ def request_run_again(number: int) -> None:
 
 def render_reply(turn: Turn, number: int, running: bool) -> None:
     """Show a finished turn; `number` keeps widget keys unique."""
-    if turn.interrupted or turn.error:
+    stopped = turn.interrupted or turn.error is not None
+    if turn.progress:
+        label = turn.trace.status_label(stopped=stopped)
+        with st.status(label, state="error" if stopped else "complete", expanded=False):
+            for line in turn.progress:
+                show_markdown(line)
+    if stopped:
         if turn.interrupted:
             st.warning("This question was interrupted before the answer was finished.")
         else:

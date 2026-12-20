@@ -136,6 +136,42 @@ def test_retry_and_done():
     assert trace.finished and trace.answer is ANSWER
 
 
+def test_status_label_follows_the_plan():
+    trace = RunTrace()
+    trace.add(RunEvent("attempt", MODEL))
+    assert trace.status_label() == "Working… getting started"
+    todos = [{"content": "a", "status": "completed"}] + [{"content": "b", "status": "pending"}] * 3
+    trace.add(update("tools", todos=todos))
+    assert trace.status_label() == "Working… Plan: 1 of 4 steps done"
+
+
+def test_status_label_shows_retry_until_the_model_makes_progress():
+    trace = RunTrace()
+    trace.add(RunEvent("attempt", MODEL))
+    trace.add(RunEvent("retry", MODEL, status_code=503, wait_seconds=30))
+    assert trace.status_label() == "Working… model busy, retrying in 30s"
+    trace.add(update("model", tool_call("sum_claim_total", {"items": []}, "s1")))
+    assert trace.status_label() == "Working… getting started"
+
+
+def test_status_label_shows_model_switch():
+    trace = RunTrace()
+    trace.add(RunEvent("attempt", MODEL))
+    trace.add(RunEvent("fallback", MODEL, status_code=429, next_model="gemini-backup"))
+    assert trace.status_label() == "Working… model unavailable, switching models"
+    trace.add(RunEvent("attempt", "gemini-backup"))
+    assert trace.status_label() == "Working… switched to `gemini-backup`, starting again"
+
+
+def test_status_label_when_done_or_stopped():
+    trace = RunTrace()
+    trace.add(update("model", tool_call("sum_claim_total", {"items": []}, "s1")))
+    assert trace.status_label(stopped=True) == "Stopped (1 model call)"
+    trace.add(update("model", tool_call("sum_claim_total", {"items": []}, "s2")))
+    trace.add(RunEvent("done", MODEL, answer=ANSWER))
+    assert trace.status_label() == "Done (2 model calls)"
+
+
 def test_list_update_and_none_update_are_handled():
     trace = RunTrace()
     event = RunEvent(
